@@ -37,23 +37,39 @@ class MarineWeatherClient:
         return cls._session
 
     @staticmethod
+    def _extract_hhmm(iso_dt: Any) -> str | None:
+        """Open-Meteoの 'YYYY-MM-DDTHH:MM' 形式から 'HH:MM' を抽出する。"""
+        if not iso_dt:
+            return None
+        text = str(iso_dt).strip()
+        if "T" in text:
+            text = text.split("T", 1)[1]
+        return text[:5] if len(text) >= 5 else None
+
+    @staticmethod
     def fetch_all_data(date_obj: date) -> tuple[Any, Any, Any]:
         """各データ取得処理を並列実行し、結果をタプルで返す。"""
         date_str = date_obj.strftime("%Y-%m-%d")
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             weather_future = pool.submit(
-                MarineWeatherClient.get_marine_weather, date_str
+                MarineWeatherClient.get_marine_weather_with_sun, date_str
             )
             tide_future = pool.submit(MarineWeatherClient.get_tide_data, date_obj)
             umi_info_future = pool.submit(
                 MarineWeatherClient.get_moon_age_info, date_obj
             )
-            return (
-                weather_future.result(),
-                tide_future.result(),
-                umi_info_future.result(),
-            )
+
+            weather, sun_rise, sun_set = weather_future.result()
+            tide = tide_future.result()
+            umi = umi_info_future.result()
+
+            if sun_rise:
+                umi.sun_rise = sun_rise
+            if sun_set:
+                umi.sun_set = sun_set
+
+            return weather, tide, umi
 
     @staticmethod
     def create_robust_session() -> requests.Session:
@@ -84,7 +100,7 @@ class MarineWeatherClient:
             "latitude": SafetyRule.LATITUDE,
             "longitude": SafetyRule.LONGITUDE,
             "hourly": "wind_speed_10m,wind_direction_10m,weather_code,precipitation_probability,temperature_2m",
-            "daily": "weather_code",
+            "daily": "weather_code,sunrise,sunset",
             "timezone": "Asia/Tokyo",
             "start_date": target_date_str,
             "end_date": target_date_str,
@@ -172,13 +188,33 @@ class MarineWeatherClient:
         )
 
     @staticmethod
-    def get_marine_weather(target_date_str: str) -> WeatherReport | None:
+    def get_marine_weather_with_sun(
+        target_date_str: str,
+    ) -> tuple[WeatherReport | None, str | None, str | None]:
         try:
             w_data, m_data = MarineWeatherClient._fetch_weather_raw(target_date_str)
-            return MarineWeatherClient._convert_forecast(w_data, m_data)
+            daily_data = w_data.get("daily", {})
+            sun_rise_list = daily_data.get("sunrise") or []
+            sun_set_list = daily_data.get("sunset") or []
+            sun_rise = (
+                MarineWeatherClient._extract_hhmm(sun_rise_list[0])
+                if sun_rise_list
+                else None
+            )
+            sun_set = (
+                MarineWeatherClient._extract_hhmm(sun_set_list[0])
+                if sun_set_list
+                else None
+            )
+            return MarineWeatherClient._convert_forecast(w_data, m_data), sun_rise, sun_set
         except Exception as e:
             logger.error(f"Open-Meteo 大気気象データ解析失敗: {e}")
-            return None
+            return None, None, None
+
+    @staticmethod
+    def get_marine_weather(target_date_str: str) -> WeatherReport | None:
+        report, _, _ = MarineWeatherClient.get_marine_weather_with_sun(target_date_str)
+        return report
 
     @staticmethod
     def get_tide_data(target_date: date) -> tuple[list, list, list]:
@@ -273,8 +309,8 @@ class MarineWeatherClient:
         res.tide_name = "中潮"
         res.high_tide = mins_to_str(high_tide_mins)
         res.low_tide = mins_to_str(low_tide_mins)
-        res.sun_rise = "05:40"
-        res.sun_set = "17:00"
+        res.sun_rise = "--"
+        res.sun_set = "--"
 
         # 互換性およびエイリアス用のリスト設定
         res.high_tides = high_tide_mins
