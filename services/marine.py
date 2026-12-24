@@ -287,12 +287,27 @@ class MarineWeatherClient:
         return round(moon_age, 1)
 
     @staticmethod
+    def _estimate_tide_name(moon_age: float) -> str:
+        """月齢（0.0〜29.5付近）から潮名の目安を返す。"""
+        age = moon_age % 29.53058867
+        if age < 1.5 or (13.0 <= age <= 15.5) or age >= 28.0:
+            return "大潮"
+        if (7.0 <= age <= 9.5) or (22.0 <= age <= 24.5):
+            return "小潮"
+        if (9.5 < age < 10.5) or (24.5 < age < 25.5):
+            return "長潮"
+        if (10.5 <= age < 12.0) or (25.5 <= age < 27.0):
+            return "若潮"
+        return "中潮"
+
+    @staticmethod
     def get_moon_age_info(target_date: date) -> UmiInfo:
         """
         日付からローカルの月齢計算を行い、気象庁の潮位データも紐づけてUmiInfoを構築する。
         """
         res = UmiInfo()
-        res.moon_age = str(MarineWeatherClient._calculate_moon_age(target_date))
+        moon_age = MarineWeatherClient._calculate_moon_age(target_date)
+        res.moon_age = str(moon_age)
 
         # 気象庁の潮位データを取得
         _, high_tide_mins, low_tide_mins = MarineWeatherClient.get_tide_data(target_date)
@@ -306,7 +321,7 @@ class MarineWeatherClient:
             return " / ".join(formatted) if formatted else "なし"
 
         # TideFormatter が参照するプロパティを設定
-        res.tide_name = "中潮"
+        res.tide_name = MarineWeatherClient._estimate_tide_name(moon_age)
         res.high_tide = mins_to_str(high_tide_mins)
         res.low_tide = mins_to_str(low_tide_mins)
         res.sun_rise = "--"
